@@ -1,0 +1,79 @@
+blueprint:
+  name: Xiaomi / Android TV - Wake when reachable (experimental)
+  description: >-
+    Wait for an already-paired Android TV Remote entity to report on or off.
+    Send at most one turn-on request when it reports off, then check whether
+    it reports on. This cannot wake a device whose network stays asleep.
+  domain: script
+  source_url: https://github.com/BELA-smart-home/xiaomi-tv-wake/blob/main/blueprints/script/xiaomi_tv_wake.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    tv_remote:
+      name: Android TV Remote
+      description: Choose the remote entity of your paired television.
+      selector:
+        entity:
+          filter:
+            - integration: androidtv_remote
+              domain: remote
+          multiple: false
+    reconnect_timeout:
+      name: Reconnect timeout
+      description: Seconds to wait for the remote entity to become reachable.
+      default: 60
+      selector:
+        number:
+          min: 5
+          max: 180
+          step: 5
+          unit_of_measurement: s
+          mode: box
+    confirm_timeout:
+      name: Confirmation timeout
+      description: Seconds to wait for the remote to report on after the request.
+      default: 20
+      selector:
+        number:
+          min: 5
+          max: 60
+          step: 5
+          unit_of_measurement: s
+          mode: box
+
+mode: single
+variables:
+  tv_remote: !input tv_remote
+sequence:
+  - alias: Wait for an observable remote state
+    wait_template: "{{ states(tv_remote) in ['on', 'off'] }}"
+    timeout:
+      seconds: !input reconnect_timeout
+    continue_on_timeout: true
+
+  - alias: Decide from the current state, not the last stored state
+    choose:
+      - conditions: "{{ is_state(tv_remote, 'on') }}"
+        sequence:
+          - stop: "The remote already reports on; no command sent."
+      - conditions: "{{ is_state(tv_remote, 'off') }}"
+        sequence:
+          - alias: Send one explicit turn-on action
+            action: remote.turn_on
+            target:
+              entity_id: !input tv_remote
+          - alias: Wait for an on report
+            wait_template: "{{ is_state(tv_remote, 'on') }}"
+            timeout:
+              seconds: !input confirm_timeout
+            continue_on_timeout: true
+          - if:
+              - condition: template
+                value_template: "{{ is_state(tv_remote, 'on') }}"
+            then:
+              - stop: "The Android TV Remote reports on."
+          - stop: "Turn-on requested, but the remote did not report on before timeout."
+            error: true
+    default:
+      - stop: "No usable remote state before timeout; no power command sent."
+        error: true
